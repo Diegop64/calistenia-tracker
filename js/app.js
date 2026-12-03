@@ -1138,7 +1138,7 @@ function sheetAjustes() {
       <button class="btn-primary" data-action="resumen-ia">Resumen para tu IA</button>
       <button class="btn-ghost" data-action="exportar">Exportar copia (.json)</button>
       <button class="btn-ghost" data-action="importar">Importar copia…</button>
-      <button class="btn-ghost" data-action="buscar-update">Buscar actualización</button>
+      <button class="btn-ghost" data-action="buscar-update">Buscar actualización · ${APP_VERSION}</button>
       <button class="btn-danger" data-action="borrar-todo">Eliminar todos los datos</button>
     </div>
     <p class="text-xs text-mute mt-3">Consejo: tras exportar, elige “Guardar en Archivos” → iCloud Drive. Si algún día reinstalas la app o cambias de dispositivo, importas ese archivo y recuperas todo.</p>`);
@@ -1664,6 +1664,18 @@ function importar() {
 /* ============================================================
    Service worker / actualizaciones
    ============================================================ */
+// Debe coincidir con VERSION de sw.js (se muestra en Ajustes para saber qué versión tienes).
+const APP_VERSION = 'v18';
+/** Se puede recargar sin molestar: sin cronómetro ni descanso en marcha, sin hoja abierta y sin estar escribiendo. */
+function puedeActualizarYa() {
+  const a = document.activeElement;
+  return !ui.crono && !ui.desc.run && !document.querySelector('#sheet-root .sheet') && !(a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
+}
+async function aplicarActualizacion() {
+  const w = ui.updateSW || ui.reg?.waiting; if (!w) return;
+  await flush();                       // lo pendiente se guarda antes de recargar
+  w.postMessage('SKIP_WAITING');       // el SW nuevo toma el control y la página se recarga (controllerchange)
+}
 function registrarSW() {
   if (!('serviceWorker' in navigator)) return;
   let recargando = false;
@@ -1672,13 +1684,24 @@ function registrarSW() {
   const teniaControlador = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (teniaControlador && !recargando) { recargando = true; location.reload(); } });
   navigator.serviceWorker.register('sw.js').then((reg) => {
-    const avisar = (w) => { ui.updateSW = w; if (ui.view === 'train') render(); toast('Hay una versión nueva', { action: 'actualizar-app', label: 'Actualizar' }); };
+    // Antes solo avisaba y había que pulsar «Actualizar» (fácil de no ver en el iPhone). Ahora se aplica sola
+    // si no estás a mitad de algo; si lo estás, avisa y lo vuelve a intentar al volver a la app.
+    const avisar = (w) => {
+      ui.updateSW = w;
+      if (puedeActualizarYa()) { aplicarActualizacion(); return; }
+      if (ui.view === 'train') render();
+      toast('Hay una versión nueva', { action: 'actualizar-app', label: 'Actualizar' });
+    };
     if (reg.waiting && navigator.serviceWorker.controller) avisar(reg.waiting);
     reg.addEventListener('updatefound', () => {
       const w = reg.installing;
       w && w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) avisar(w); });
     });
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return;
+      if (ui.updateSW && puedeActualizarYa()) { aplicarActualizacion(); return; }
+      reg.update().catch(() => {});
+    });
     ui.reg = reg;
   }).catch((e) => console.warn('SW no registrado', e));
 }
@@ -1945,9 +1968,15 @@ const acciones = {
   atajos: () => sheetAtajos(),
   exportar, importar,
   'buscar-update': async () => {
-    try { await ui.reg?.update(); toast(ui.updateSW ? 'Hay una versión nueva' : 'Ya tienes la última versión'); } catch { toast('Sin conexión'); }
+    try {
+      await ui.reg?.update();
+      const w = ui.reg?.installing || ui.reg?.waiting;
+      if (ui.reg?.waiting) { ui.updateSW = ui.reg.waiting; cerrarSheet(); aplicarActualizacion(); return; }
+      if (w) { toast('Descargando la versión nueva… se aplicará sola'); return; }
+      toast(`Ya tienes la última versión (${APP_VERSION})`);
+    } catch { toast('Sin conexión'); }
   },
-  'actualizar-app': () => { (ui.updateSW || ui.reg?.waiting)?.postMessage('SKIP_WAITING'); },
+  'actualizar-app': () => aplicarActualizacion(),
   'cerrar-instala': () => { lsSet('ct-instala-ok', '1'); render(); },
   'borrar-todo': async () => {
     const u = Sync.estado.usuario;
