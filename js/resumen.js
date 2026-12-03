@@ -8,6 +8,8 @@ import { ZONAS, nombreZona, totalesZona, zonaDe } from './zonas.js';
 export const SENSACIONES = ['Fuerte', 'Bien', 'Flojo', 'Cansado'];
 export const MOLESTIAS = ['Hombro derecho', 'Hombro izquierdo', 'Codo', 'Muñeca', 'Cuello', 'Espalda alta', 'Espalda baja', 'Cadera', 'Rodilla', 'Otra'];
 
+const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.round(s) % 60).padStart(2, '0')}`;
+
 export const INSTRUCCIONES_IA = `Actúa como un entrenador de calistenia con experiencia en progresiones, programación y prevención de lesiones. A continuación tienes mi registro de entrenamiento. Analízalo y respóndeme con:
 
 1. Qué está funcionando y qué está estancado (apóyate en las tendencias y los récords).
@@ -16,7 +18,7 @@ export const INSTRUCCIONES_IA = `Actúa como un entrenador de calistenia con exp
 4. Ajustes concretos para las próximas 2-4 semanas: ejercicios, series, repeticiones o segundos, descansos y progresión.
 5. Qué otros datos debería anotar para que el próximo análisis sea mejor.
 
-Cómo leer los datos: si un ejercicio aparece con varios grupos separados por « | », son tandas distintas el mismo día (p. ej. con lastre y luego sin él); «+5kg» es lastre; «−10kg banda» es asistencia de una banda (menos asistencia = progreso); en ejercicios marcados «carga: solo kg» (press, curl, sentadilla con barra) los kg son la carga total. «Fuerza estimada» = carga × (1 + reps/30) contando mi peso corporal: si sube el lastre y bajan las reps, mira la fuerza, no las reps. Las tendencias son automáticas y con pocas sesiones pueden ser ruido.
+Cómo leer los datos: «Multiserie» = esos ejercicios se hicieron seguidos, por rondas (superserie o circuito); «descanso medio» = descanso cronometrado tras sus series (solo cuando lo registré); si un ejercicio aparece con varios grupos separados por « | », son tandas distintas el mismo día (p. ej. con lastre y luego sin él); «+5kg» es lastre; «−10kg banda» es asistencia de una banda (menos asistencia = progreso); en ejercicios marcados «carga: solo kg» (press, curl, sentadilla con barra) los kg son la carga total. «Fuerza estimada» = carga × (1 + reps/30) contando mi peso corporal: si sube el lastre y bajan las reps, mira la fuerza, no las reps. Las tendencias son automáticas y con pocas sesiones pueden ser ruido.
 
 Si necesitas contexto (edad, experiencia, objetivos, material), pregúntame antes de proponer cambios. No des consejo médico: si hay dolor persistente, recomiéndame consultar a un profesional.`;
 
@@ -103,6 +105,13 @@ export function generarResumen(state, { desde = null, hasta = null, instruccione
     if (ent.peso_corporal) meta.push(`Peso corporal: ${num(ent.peso_corporal)} kg`);
     if (meta.length) out.push(meta.join(' · '));
     if ((ent.notas || '').trim()) out.push(`Notas: ${ent.notas.trim().replace(/\s*\n\s*/g, ' / ')}`);
+    // multiseries: tarjetas seguidas con el mismo id de grupo en ent.multi
+    const ejs = ent.ejercicios || [], m = Array.isArray(ent.multi) ? ent.multi : [];
+    for (let i = 0; i < ejs.length;) {
+      let j = i; if (m[i]) while (j + 1 < ejs.length && m[j + 1] === m[i]) j++;
+      if (m[i] && j > i) out.push(`Multiserie (seguidos, por rondas): ${ejs.slice(i, j + 1).map((id) => ejById.get(id)?.nombre).filter(Boolean).join(' + ')}`);
+      i = j + 1;
+    }
     for (const ejId of new Set(ent.ejercicios || [])) {
       const ej = ejById.get(ejId); if (!ej) continue;
       const sets = state.series.filter((s) => s.entrenamiento_id === ent.id && s.ejercicio_id === ejId && serieHecha(s))
@@ -112,7 +121,9 @@ export function generarResumen(state, { desde = null, hasta = null, instruccione
       const tandas = [];
       for (const s of sets) { const t = s.bloque || 0; (tandas[t] ||= []).push(textoSerie(s, ej.tipo, cargaDe(ej).asist)); }
       const txt = tandas.filter(Boolean).map((g) => g.join(', ')).join(' | ');
-      out.push(`- ${ej.nombre}${obj ? ` [${obj.nombre}]` : ''}: ${txt || '(sin series completadas)'}`);
+      const desc = sets.map((s) => s.descanso).filter((v) => v > 0);
+      const dTxt = desc.length ? ` (descanso medio ${mmss(desc.reduce((a, b) => a + b, 0) / desc.length)} en ${desc.length} serie${desc.length === 1 ? '' : 's'})` : '';
+      out.push(`- ${ej.nombre}${obj ? ` [${obj.nombre}]` : ''}: ${txt || '(sin series completadas)'}${dTxt}`);
     }
     out.push('');
   }

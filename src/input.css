@@ -37,6 +37,7 @@
     padding: calc(env(safe-area-inset-top) + 14px) 16px calc(var(--nav-h) + env(safe-area-inset-bottom) + 24px);
   }
   .view.has-fab { padding-bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + 96px); }
+  .view.has-fab.has-desc { padding-bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + 160px); }
 
   .bottom-nav {
     @apply fixed inset-x-0 bottom-0 z-30 mx-auto grid grid-cols-4 border-t border-line;
@@ -139,6 +140,20 @@
   .sheet-picker .picker-head { flex: none; }
   .sheet-picker #picker-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
   /* Tarjeta de ejercicio plegada / concluida */
+  /* Multiserie: tarjetas juntas con una línea a la izquierda */
+  .multi { display: grid; gap: .75rem; border-left: 3px solid theme('colors.accent'); padding-left: .65rem; }
+  .multi-head { display: flex; align-items: center; gap: .5rem; min-width: 0; }
+  .multi-tag { @apply inline-flex shrink-0 rounded-full bg-accent/15 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-accent; }
+  .pick-n { @apply grid h-7 w-7 shrink-0 place-items-center rounded-full border-2 border-line text-sm font-bold; }
+  .pick-n.on { @apply border-accent bg-accent text-accent-ink; }
+  .sheet-picker .picker-foot { flex: none; padding-top: .75rem; }
+  /* Descanso entre series */
+  .desc-line { @apply -mt-1 flex items-center justify-between gap-2 rounded-lg bg-raise/60 py-0.5 pl-3 pr-1 text-xs font-semibold text-mute; }
+  .desc-x { @apply grid h-7 w-7 place-items-center rounded-md text-mute active:bg-line; }
+  .desc-x svg { width: 14px; height: 14px; }
+  .desc-run { @apply mb-2 flex h-14 items-center gap-3 rounded-2xl border border-accent/60 bg-card px-4 shadow-glow; }
+  .desc-ofr { @apply mb-2 flex gap-2; }
+  .desc-ofr .btn-ghost { @apply border border-line bg-card; }
   .card-c { padding: 0; }
   .card-c:not(:has(.card-c-btn)) { display: flex; align-items: center; gap: .75rem; padding: .8rem 1rem; }
   .card-c-btn { display: flex; width: 100%; align-items: center; gap: .75rem; padding: .8rem 1rem; text-align: left; border-radius: inherit; }
@@ -199,7 +214,9 @@
   .app-shell { padding-left: var(--sidebar-w); }
   .view { max-width: 1200px; margin: 0 auto; padding: 32px 40px 48px; }
   .view.has-fab { padding-bottom: 48px; }
-  .fab { display: none; }
+  .fab { bottom: 20px; max-width: 480px; }   /* en PC solo queda la barra de descanso */
+  .fab > [data-action="picker"] { display: none; }
+  .fab:not(:has(#desc-bar > *)) { display: none; }
   .mob-only { display: none !important; }
   .pc-only { display: inline-flex; align-items: center; justify-content: center; }
 

@@ -238,3 +238,18 @@ El código está en `js/resumen.js` (función pura `generarResumen`).
 **Datos guardados antes de separar cuentas**: la primera vez que entra una cuenta, se queda con lo que había en el móvil solo si esa cuenta fue la última que lo sincronizó, o si nunca se había sincronizado con ninguna. Después, la base sin sesión queda vacía.
 
 **Limpiar una cuenta mezclada** (por el fallo anterior a v16, al cambiar de cuenta se subían los entrenos de una a la otra): entra con esa cuenta y usa **Ajustes → Eliminar todos los datos** («Borrar esta cuenta»). Borra los entrenos, series y objetivos de esa cuenta, en el móvil y en la nube. Los ejercicios comunes y las demás cuentas no se tocan. Si en tu propia cuenta aparecen días que no son tuyos, bórralos uno a uno en Historial.
+
+## Multiseries y descanso entre series (v17)
+
+**Multiserie** (superserie o circuito): varios ejercicios que se hacen seguidos, por rondas.
+- Crear: «＋ Añadir ejercicio» → **Multiserie** → toca los ejercicios en el orden en que los harás → «Añadir multiserie».
+- En Entrenar se ven juntos, marcados con una línea. **＋ Ronda** añade una serie a cada ejercicio; **＋ Ejercicio** añade otro al final del grupo.
+- Desde el menú ⋯ de un ejercicio: «Hacer multiserie con otro ejercicio» o «Sacar de la multiserie».
+- Datos: `entrenamientos.multi` (opcional) va en paralelo a `ejercicios`; las posiciones seguidas con el mismo id de grupo forman la multiserie (`null` = suelto). Sin multiseries el campo no existe, así que los entrenos anteriores no cambian. Cada ejercicio sigue guardando sus series como siempre, por lo que el progreso, los récords y las zonas no cambian.
+
+**Descanso** (opcional): al apuntar una serie aparece **⏱ Iniciar descanso** encima de «＋ Añadir ejercicio».
+- Al pulsar **Parar**, el tiempo se guarda en esa serie (`series.descanso`, en segundos) y se ve debajo de ella. Con × se descarta.
+- Si no lo inicias, no se registra nada. Si te olvidas de pararlo, se para solo al empezar la siguiente serie con el cronómetro (exacto) o al apuntarla (incluye lo que tardaste en hacerla).
+- Sigue contando aunque cierres o recargues la app, y mantiene la pantalla encendida mientras cuenta.
+- Menos de 3 s se descarta (toque accidental). Un descanso se puede quitar con la × de su línea.
+- La tarjeta plegada, el historial y el «Resumen para IA» muestran el descanso medio de cada ejercicio; el resumen indica también las multiseries.

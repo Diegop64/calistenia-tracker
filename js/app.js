@@ -23,6 +23,8 @@ const ui = {
   updateSW: null,
   crono: null,
   wakeLock: null,
+  desc: { run: null, oferta: null, timer: null, wake: null },   // descanso entre series
+  pick: { modo: 'uno', sel: [], tras: null },                   // selector: uno · multi (nueva multiserie) · enlazar
   undo: null,
   ia: { dias: 28, instr: true },
   cat: { zona: '', obj: '', ver: 'todos' },   // filtros del catálogo
@@ -45,6 +47,45 @@ const tandaDe = (s) => s.bloque || 0;
 const seriesDe = (entId, ejId, b = 0) =>
   state.series.filter((s) => s.entrenamiento_id === entId && s.ejercicio_id === ejId && tandaDe(s) === b).sort((a, b2) => a.set_numero - b2.set_numero);
 const veces = (ent, ejId) => ent.ejercicios.filter((id) => id === ejId).length;
+/** Posición en ent.ejercicios de la tanda b de ejId. */
+const idxDe = (ent, ejId, b) => { let k = -1; return ent.ejercicios.findIndex((id) => id === ejId && ++k === b); };
+const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.round(s) % 60).padStart(2, '0')}`;
+
+// Multiseries (superseries / circuitos): ent.multi (opcional) va en paralelo a ent.ejercicios; las tarjetas SEGUIDAS
+// con el mismo id de grupo forman una multiserie. Sin multiseries el campo no existe (entrenos antiguos, sin cambios).
+const grupoEn = (ent, i) => (ent.multi && ent.multi[i]) || null;
+/** Deja ent.multi coherente: mismo largo que ejercicios, grupos de 2 o más seguidos; sin grupos → se borra el campo. */
+function normalizarMulti(ent) {
+  if (!Array.isArray(ent.multi)) { if ('multi' in ent) { delete ent.multi; return true; } return false; }
+  const antes = JSON.stringify(ent.multi);
+  const n = ent.ejercicios.length;
+  const m = Array.from({ length: n }, (_, i) => ent.multi[i] || null);
+  const vistos = new Set();
+  for (let i = 0; i < n;) {
+    if (!m[i]) { i++; continue; }
+    let j = i; while (j + 1 < n && m[j + 1] === m[i]) j++;
+    if (j === i) m[i] = null;                                  // un grupo de uno no es multiserie
+    else if (vistos.has(m[i])) { const g = uid(); for (let k = i; k <= j; k++) m[k] = g; vistos.add(g); }   // mismo id en otro sitio = otro grupo
+    else vistos.add(m[i]);
+    i = j + 1;
+  }
+  if (m.every((x) => !x)) delete ent.multi; else ent.multi = m;
+  return JSON.stringify(ent.multi) !== antes;
+}
+/** Desplaza (delta ±1) las tandas ≥ desde de ejId en ent: series y tarjetas plegadas. Devuelve las series cambiadas. */
+function desplazarTandas(ent, ejId, desde, delta) {
+  const cambiadas = state.series.filter((s) => s.entrenamiento_id === ent.id && s.ejercicio_id === ejId && tandaDe(s) >= desde);
+  cambiadas.forEach((s) => { const t = tandaDe(s) + delta; if (t > 0) s.bloque = t; else delete s.bloque; });
+  if (ui.plegados && ui.plegFecha === ent.fecha) {
+    const nuevas = new Set();
+    for (const k of ui.plegados) {
+      const [id, t] = k.split(':');
+      if (id === ejId && +t >= desde) { if (+t + delta >= 0) nuevas.add(clavePleg(id, +t + delta)); } else nuevas.add(k);
+    }
+    ui.plegados = nuevas;
+  }
+  return cambiadas;
+}
 const clavePleg = (ejId, b) => `${ejId}:${b}`;
 const tieneSeries = (ejId) => state.series.some((s) => s.ejercicio_id === ejId);
 const esInstalada = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
@@ -86,11 +127,18 @@ async function asegurarEntreno(fecha) {
   return ent;
 }
 
-async function addEjAlEntreno(ejId) {
+async function addEjAlEntreno(ejId, { pos = null, grupo = null } = {}) {
   const ent = await asegurarEntreno(ui.fecha);
-  const b = veces(ent, ejId);   // 0 la primera vez; 1, 2… si lo repites en el mismo entreno
+  const p = pos == null ? ent.ejercicios.length : pos;
+  const b = ent.ejercicios.slice(0, p).filter((x) => x === ejId).length;   // 0 la primera vez; 1, 2… si lo repites en el mismo entreno
   delete ent.concluido;
-  ent.ejercicios.push(ejId);
+  const suben = desplazarTandas(ent, ejId, b, +1);   // si se inserta antes de otra tanda del mismo ejercicio, esa sube un puesto
+  if (grupo || ent.multi) {
+    const m = Array.from({ length: ent.ejercicios.length }, (_, i) => grupoEn(ent, i));
+    m.splice(p, 0, grupo || null);
+    ent.multi = m;
+  }
+  ent.ejercicios.splice(p, 0, ejId);
   // Tantas series como la última vez. Las reps quedan vacías (la marca anterior se ve en gris y ✓ la repite);
   // el lastre y el aguante sí se copian: son la carga con la que vas a trabajar y se ven y se pueden cambiar.
   // Una tanda repetida empieza con 1 serie y sin carga copiada: normalmente la haces distinta (con lastre y sin él).
@@ -105,7 +153,27 @@ async function addEjAlEntreno(ejId) {
   });
   state.series.push(...nuevas);
   await DB.put('entrenamientos', ent);
-  await DB.putMany('series', nuevas);
+  await DB.putMany('series', [...nuevas, ...suben]);
+  return b;
+}
+
+/** Crea una multiserie con varios ejercicios (en ese orden) al final del entreno. */
+async function crearMultiserie(ids) {
+  const g = uid();
+  for (const id of ids) await addEjAlEntreno(id, { grupo: g });
+  const ent = entDe(ui.fecha);
+  normalizarMulti(ent);
+  await DB.put('entrenamientos', ent);
+}
+/** Añade un ejercicio a la multiserie de la tarjeta idx (o crea una con ella), justo detrás del último de ese grupo. */
+async function enlazarTras(idx, ejId) {
+  const ent = entDe(ui.fecha); if (!ent) return null;
+  let g = grupoEn(ent, idx), fin = idx;
+  if (g) { while (grupoEn(ent, fin + 1) === g) fin++; }
+  else { g = uid(); ent.multi = Array.from({ length: ent.ejercicios.length }, (_, i) => grupoEn(ent, i)); ent.multi[idx] = g; }
+  const b = await addEjAlEntreno(ejId, { pos: fin + 1, grupo: g });
+  normalizarMulti(ent);
+  await DB.put('entrenamientos', ent);
   return b;
 }
 
@@ -170,7 +238,7 @@ async function quitarEjDelEntreno(ejId, b = 0) {
   // quita solo la aparición b-ésima y las tandas posteriores del mismo ejercicio suben un puesto
   let k = -1;
   const i = ent.ejercicios.findIndex((id) => id === ejId && ++k === b);
-  if (i >= 0) ent.ejercicios.splice(i, 1);
+  if (i >= 0) { ent.ejercicios.splice(i, 1); if (ent.multi) { ent.multi.splice(i, 1); normalizarMulti(ent); } }
   const bajan = state.series.filter((s) => s.entrenamiento_id === ent.id && s.ejercicio_id === ejId && tandaDe(s) > b);
   bajan.forEach((s) => { if (tandaDe(s) - 1 > 0) s.bloque = tandaDe(s) - 1; else delete s.bloque; });
   await DB.deleteWhere({ series: ids });
@@ -202,7 +270,9 @@ async function borrarEjercicio(ejId) {
   const huerfanos = [];
   for (const ent of state.entrenamientos) {
     if (ent.ejercicios.includes(ejId)) {
+      if (ent.multi) { ent.multi = ent.multi.filter((_, i) => ent.ejercicios[i] !== ejId); }
       ent.ejercicios = ent.ejercicios.filter((id) => id !== ejId);
+      normalizarMulti(ent);
       if (sinContenido(ent)) huerfanos.push(ent.id); else tocados.push(ent);
     }
   }
@@ -237,6 +307,7 @@ async function normalizar() {
       let falta = m + 1 - veces(ent, id);
       while (falta-- > 0) { ent.ejercicios.push(id); if (!cambiados.includes(ent)) cambiados.push(ent); }
     }
+    if (normalizarMulti(ent) && !cambiados.includes(ent)) cambiados.push(ent);
     if (typeof ent.notas !== 'string') { ent.notas = ''; if (!cambiados.includes(ent)) cambiados.push(ent); }
   }
   await DB.putMany('entrenamientos', cambiados);
@@ -306,6 +377,8 @@ async function cambiarCuenta(uid) {
   uid = uid || null;
   if (uid === cuentaActual) return;
   if (ui.crono) pararCrono();
+  if (ui.desc.run) pararDescanso({ guardar: false });
+  ui.desc.oferta = null;
   await flush();                       // lo pendiente de escribir va a la cuenta anterior
   await cargarCuenta(uid);
   lsSet('ct-uid', uid || '');
@@ -478,6 +551,7 @@ function render({ top = false } = {}) {
   const lista = document.querySelector('.pc-scroll'); if (lista && !top) lista.scrollTop = yLista;
   pintarNavNube();
   if (ui.view === 'train') aplicarCrono();
+  pintarDescanso();
 }
 
 /* ============================================================
@@ -555,7 +629,7 @@ function renderTrain() {
     resumen = concl
       ? `<div class="train-resumen note border-accent/40 mb-3 flex items-center justify-between gap-3"><p class="text-sm min-w-0"><b class="text-accent">✓ Entreno concluido</b><span id="resumen" class="block text-mute">${resumenTxt(ent)}</span></p><button data-action="reabrir" class="btn-mini shrink-0">Editar entreno</button></div>`
       : `<p id="resumen" class="train-resumen text-sm text-mute mb-3">${resumenTxt(ent)}</p>`;
-    cards = `<div class="train-cards">${ent.ejercicios.map((id, i) => cardEjercicio(ent, id, i)).join('')}</div>`;
+    cards = `<div class="train-cards">${tarjetasEntreno(ent)}</div>`;
     notas = concl ? `<div class="train-notas">${bloqueCheckin(ent)}</div>` : checkinHTML(ent) + `<button data-action="concluir" class="train-concluir btn-primary w-full mt-4">Concluir entreno</button>`;
   } else {
     cards = `<div class="card text-center py-10 mt-2">
@@ -567,6 +641,34 @@ function renderTrain() {
   return hdr('Entrenar', titulo, esHoy ? esc(fechaLarga(ui.fecha)) : '', anadir + nav) + otroDia +
     `<div class="train-grid"><div class="train-main">${cards}</div>
       <aside class="train-side"><div class="train-avisos">${avisos()}</div>${resumen}${notas}</aside></div>`;
+}
+
+/** Multiseries de un entreno como listas de ids, en orden. */
+function gruposDe(ent) {
+  const out = []; const n = ent.ejercicios.length;
+  for (let i = 0; i < n;) { const g = grupoEn(ent, i); let j = i; if (g) while (j + 1 < n && grupoEn(ent, j + 1) === g) j++; if (g) out.push(ent.ejercicios.slice(i, j + 1)); i = j + 1; }
+  return out;
+}
+
+/** Tarjetas del entreno; las de una multiserie van juntas en un bloque con «＋ Ronda» y «＋ Ejercicio». */
+function tarjetasEntreno(ent) {
+  const out = [], n = ent.ejercicios.length;
+  for (let i = 0; i < n;) {
+    const g = grupoEn(ent, i);
+    if (!g) { out.push(cardEjercicio(ent, ent.ejercicios[i], i)); i++; continue; }
+    let j = i; while (j + 1 < n && grupoEn(ent, j + 1) === g) j++;
+    const ids = ent.ejercicios.slice(i, j + 1);
+    const nombres = ids.map((id) => ejById(id)?.nombre).filter(Boolean);
+    out.push(`<div class="multi" data-grupo="${g}" data-ini="${i}" data-fin="${j}" role="group" aria-label="Multiserie: ${esc(nombres.join(', '))}">
+      <div class="multi-head"><span class="multi-tag">Multiserie</span><span class="text-sm text-mute truncate">${ids.length} ejercicios · se hacen seguidos</span></div>
+      ${ids.map((id, k) => cardEjercicio(ent, id, i + k)).join('')}
+      ${ent.concluido ? '' : `<div class="grid grid-cols-2 gap-2">
+        <button class="btn-ghost" data-action="multi-ronda">＋ Ronda</button>
+        <button class="btn-ghost" data-action="multi-add">＋ Ejercicio</button></div>`}
+    </div>`);
+    i = j + 1;
+  }
+  return out.join('');
 }
 
 /** «Cómo ha ido»: energía 0-100, sensación, molestias y notas libres. Se guarda en el propio entreno. */
@@ -611,7 +713,7 @@ function cardEjercicio(ent, ejId, idx = ent.ejercicios.indexOf(ejId)) {
     const rec = hechas.some(esRecord);
     const txt = hechas.length ? hechas.map((s) => fmtSerie(s, ej.tipo)).join(' · ') : 'Sin series hechas';
     const cuerpo = `<span class="min-w-0 flex-1"><span class="block font-bold leading-tight truncate">${rec ? '<span class="text-accent">★</span> ' : ''}${esc(ej.nombre)}<span class="text-sm font-semibold text-mute">${esc(tandaTxt)}</span></span>
-      <span class="block text-sm text-mute truncate">${esc(txt)}${!concl && pend ? ` · ${pend} sin hacer` : ''}</span></span>`;
+      <span class="block text-sm text-mute truncate">${esc(txt)}${descMedio(sets) ? ` · descanso ~${descMedio(sets)}` : ''}${!concl && pend ? ` · ${pend} sin hacer` : ''}</span></span>`;
     return concl
       ? `<section class="card card-c" data-ej="${ej.id}" data-b="${b}">${cuerpo}</section>`
       : `<section class="card card-c" data-ej="${ej.id}" data-b="${b}"><button class="card-c-btn" data-action="abrir-ej" aria-expanded="false" aria-label="Editar ${esc(ej.nombre)}">${cuerpo}<span class="text-sm font-semibold text-accent shrink-0">Editar</span></button></section>`;
@@ -638,7 +740,7 @@ function cardEjercicio(ent, ejId, idx = ent.ejercicios.indexOf(ejId)) {
              aria-label="Serie ${i + 1}: ${asist ? 'asistencia de la banda' : 'lastre'} en kg" placeholder="${p && p.peso_extra ? num(p.peso_extra) : '0'}" value="${s.peso_extra ?? ''}">
       <button class="check-btn" data-action="check-serie" aria-pressed="${ok}" aria-label="${ok ? 'Desmarcar' : 'Marcar como hecha la'} serie ${i + 1}">${I.check}</button>
       <button class="del-btn" data-action="del-serie" aria-label="Eliminar serie ${i + 1}">${I.x}</button>
-    </div>`;
+    </div>${lineaDescanso(s)}`;
   }).join('');
 
   return `<section class="card" data-ej="${ej.id}" data-b="${b}">
@@ -690,6 +792,77 @@ function pintarFila(row, s) {
   }
 }
 
+/* ---------- Descanso entre series (opcional) ----------
+ * Al marcar una serie aparece «⏱ Iniciar descanso». Si lo inicias, al pararlo se guarda en ESA serie (series.descanso, en
+ * segundos). Si no lo inicias, no se registra nada. Si te olvidas de pararlo, se para solo al empezar la siguiente serie
+ * con el cronómetro o al apuntarla. Sigue corriendo aunque cierres la app (se guarda la hora de inicio).
+ */
+function descMedio(sets) {
+  const d = sets.map((s) => s.descanso).filter((v) => v > 0);
+  return d.length ? mmss(Math.round(d.reduce((a, b) => a + b, 0) / d.length)) : '';
+}
+const lineaDescanso = (s) => (s.descanso > 0
+  ? `<div class="desc-line" data-desc="${s.id}"><span>⏱ Descanso ${mmss(s.descanso)}</span><button type="button" data-action="desc-quitar" class="desc-x" aria-label="Quitar este descanso">${I.x}</button></div>` : '');
+function pintarLineaDescanso(s) {
+  const row = document.querySelector(`[data-serie="${s.id}"]`); if (!row) return;
+  const sig = row.nextElementSibling;
+  if (sig && sig.classList.contains('desc-line')) sig.remove();
+  if (s.descanso > 0) row.insertAdjacentHTML('afterend', lineaDescanso(s));
+}
+function descGuardado() { try { return JSON.parse(lsGet('ct-desc') || 'null'); } catch { return null; } }
+/** Se llama cuando una serie pasa a estar hecha. */
+function alHacerSerie(s) {
+  if (ui.desc.run && ui.desc.run.serie !== s.id) pararDescanso({ auto: true });
+  ui.desc.oferta = s.id;
+  pintarDescanso();
+}
+async function iniciarDescanso() {
+  const id = ui.desc.oferta; if (!id) return;
+  ui.desc.run = { serie: id, t0: Date.now() };
+  lsSet('ct-desc', JSON.stringify(ui.desc.run));
+  arrancarRelojDescanso();
+  try { ui.desc.wake = await navigator.wakeLock?.request('screen'); } catch { /* opcional */ }
+}
+function arrancarRelojDescanso() {
+  clearInterval(ui.desc.timer);
+  ui.desc.timer = setInterval(() => { const t = $('#desc-t'); if (t && ui.desc.run) t.textContent = mmss(Math.floor((Date.now() - ui.desc.run.t0) / 1000)); }, 500);
+  pintarDescanso();
+}
+function pararDescanso({ auto = false, guardar = true } = {}) {
+  const r = ui.desc.run; if (!r) return;
+  clearInterval(ui.desc.timer); ui.desc.run = null; ui.desc.oferta = null;
+  lsSet('ct-desc', '');
+  try { ui.desc.wake?.release(); } catch { /* noop */ }
+  ui.desc.wake = null;
+  const secs = Math.round((Date.now() - r.t0) / 1000);
+  const s = state.series.find((x) => x.id === r.serie);
+  if (guardar && s && secs >= 3) {
+    s.descanso = secs; queue('series', s); pintarLineaDescanso(s);
+    toast(auto ? `Descanso guardado: ${mmss(secs)} (se paró al empezar la serie)` : `Descanso guardado: ${mmss(secs)}`);
+  } else if (guardar && s) toast('Descanso descartado (menos de 3 s)');
+  pintarDescanso();
+}
+/** Barra de descanso encima de «＋ Añadir ejercicio» (al alcance del pulgar). */
+function pintarDescanso() {
+  const bar = $('#desc-bar'); if (!bar) return;
+  const ent = entDe(ui.fecha);
+  const visible = ui.view === 'train' && ent && !ent.concluido;
+  const { run, oferta } = ui.desc;
+  const ofertaHoy = oferta && state.series.some((s) => s.id === oferta && s.entrenamiento_id === ent?.id);
+  let html = '';
+  if (visible && run) {
+    html = `<div class="desc-run" role="timer" aria-live="off"><span class="text-sm font-semibold text-mute">⏱ Descanso</span>
+      <b id="desc-t" class="text-2xl tabular-nums flex-1">${mmss(Math.floor((Date.now() - run.t0) / 1000))}</b>
+      <button data-action="desc-parar" class="btn-mini !bg-accent !text-accent-ink !h-10 !px-4">Parar</button>
+      <button data-action="desc-cancelar" class="icon-btn !h-10" aria-label="Descartar descanso">${I.x}</button></div>`;
+  } else if (visible && ofertaHoy) {
+    html = `<div class="desc-ofr"><button data-action="desc-iniciar" class="btn-ghost flex-1 !h-11">⏱ Iniciar descanso</button>
+      <button data-action="desc-cerrar" class="icon-btn" aria-label="Ocultar">${I.x}</button></div>`;
+  }
+  bar.innerHTML = html;
+  viewEl.classList.toggle('has-desc', !!html);
+}
+
 /* ---------- Cronómetro para isométricos ---------- */
 function aplicarCrono() {
   const c = ui.crono; if (!c) return;
@@ -703,6 +876,7 @@ async function toggleCrono(id) {
   const s0 = state.series.find((x) => x.id === id);
   if (s0 && serieHecha(s0)) { toast('Esta serie ya está registrada. Añade otra serie para cronometrar.'); return; }
   if (ui.crono) pararCrono();
+  if (ui.desc.run) pararDescanso({ auto: true });   // empieza la serie: termina el descanso
   ui.crono = { id, t0: Date.now(), timer: setInterval(aplicarCrono, 250) };
   try { ui.wakeLock = await navigator.wakeLock?.request('screen'); } catch { /* opcional */ }
   aplicarCrono();
@@ -715,7 +889,7 @@ function pararCrono() {
   const secs = Math.round((Date.now() - c.t0) / 1000);
   const s = state.series.find((x) => x.id === c.id);
   const valido = secs >= 3;   // menos de 3 s = toque accidental: no se guarda nada
-  if (s && valido) { s.valor = secs; s.hecha = true; queue('series', s); }
+  if (s && valido) { s.valor = secs; s.hecha = true; queue('series', s); alHacerSerie(s); }
   if (!valido) toast('Cronómetro descartado (menos de 3 s)');
   const row = document.querySelector(`[data-serie="${c.id}"]`);
   if (row) { row.querySelector('[data-field="valor"]').value = valido ? secs : (s?.valor ?? ''); const cb = row.querySelector('.crono-btn'); cb?.classList.remove('running'); cb?.setAttribute('aria-label', 'Iniciar cronómetro'); pintarFila(row, s); }
@@ -735,6 +909,13 @@ function pickerItems(q = '') {
   return lista.map((e) => {
     const n = ent ? veces(ent, e.id) : 0;   // ya está en el entreno: se puede añadir otra vez (otra tanda)
     const obj = e.objetivo_id && objById(e.objetivo_id);
+    if (ui.pick.modo === 'multi') {
+      const k = ui.pick.sel.indexOf(e.id);
+      return `<button class="pick-row" data-action="pick-ej" data-id="${e.id}" aria-pressed="${k >= 0}">
+      <span class="min-w-0 text-left"><span class="block font-semibold truncate">${esc(e.nombre)}</span>
+      <span class="block text-xs text-mute">${obj ? esc(obj.nombre) + ' · ' : ''}${tipoTxt(e.tipo)}</span></span>
+      <span class="pick-n ${k >= 0 ? 'on' : ''}" aria-hidden="true">${k >= 0 ? k + 1 : ''}</span></button>`;
+    }
     return `<button class="pick-row" data-action="pick-ej" data-id="${e.id}">
       <span class="min-w-0 text-left"><span class="block font-semibold truncate">${esc(e.nombre)}</span>
       <span class="block text-xs text-mute">${obj ? esc(obj.nombre) + ' · ' : ''}${tipoTxt(e.tipo)}</span></span>
@@ -742,15 +923,27 @@ function pickerItems(q = '') {
   }).join('');
 }
 
-function sheetPicker() {
+function pickerPie() {
+  if (ui.pick.modo !== 'multi') return '';
+  const n = ui.pick.sel.length;
+  const nombres = ui.pick.sel.map((id) => ejById(id)?.nombre).filter(Boolean);
+  return `<p class="text-xs text-mute truncate mb-2">${n ? esc(nombres.join(' → ')) : 'Toca los ejercicios en el orden en que los harás'}</p>
+    <button class="btn-primary w-full" data-action="multi-crear" ${n < 2 ? 'disabled' : ''}>${n < 2 ? 'Elige al menos 2' : `Añadir multiserie (${n})`}</button>`;
+}
+function sheetPicker(modo = 'uno', tras = null) {
+  ui.pick = { modo, sel: [], tras };
   // Cabecera y buscador fijos arriba; solo la lista se desplaza: con el teclado abierto no quedan tapados.
+  const titulo = { uno: 'Añadir ejercicio', multi: 'Nueva multiserie', enlazar: 'Añadir a la multiserie' }[modo];
+  const botones = modo === 'uno'
+    ? `<span class="flex gap-2"><button class="btn-mini" data-action="pick-modo-multi">Multiserie</button><button class="btn-mini" data-action="nuevo-ej-entreno">＋ Nuevo</button></span>`
+    : modo === 'multi' ? '<button class="btn-mini" data-action="pick-modo-uno">Uno solo</button>' : '';
   abrirSheet(`
     <div class="picker-head">
-      <div class="flex items-center justify-between mb-3"><h2 class="text-xl font-bold">Añadir ejercicio</h2>
-        <button class="btn-mini" data-action="nuevo-ej-entreno">＋ Nuevo</button></div>
+      <div class="flex items-center justify-between gap-2 mb-3"><h2 class="text-xl font-bold">${titulo}</h2>${botones}</div>
       <input data-field="buscar" type="search" enterkeyhint="search" class="inp inp-text mb-3" placeholder="Buscar…" autocomplete="off">
     </div>
-    <div id="picker-list" class="space-y-1.5">${pickerItems()}</div>`, { clase: 'sheet-picker' });
+    <div id="picker-list" class="space-y-1.5">${pickerItems()}</div>
+    <div id="picker-foot" class="picker-foot ${modo === 'multi' ? '' : 'hidden'}">${pickerPie()}</div>`, { clase: 'sheet-picker' });
 }
 
 function sheetEjercicio(ejId = null, { anadir = false } = {}) {
@@ -1189,15 +1382,18 @@ function vistaDia(fecha, pc = false) {
       cmp = `<p class="text-sm leading-relaxed">${partes.join(' &nbsp;·&nbsp; ')}</p>
         <p class="text-xs text-mute mt-1">vs ${esc(fechaCorta(prev.fecha))}: ${prev.sets.map((s) => fmtSerie(s, ej.tipo)).join(' · ')}</p>`;
     }
+    const dm = act ? descMedio(act.sets) : '';
+    if (dm) cmp += `<p class="text-xs text-mute mt-1">⏱ Descanso medio ${dm}</p>`;
     const sets = act ? act.sets.map((s, i) => `${i > 0 && tandaDe(s) !== tandaDe(act.sets[i - 1]) ? '<span class="basis-full h-0" aria-hidden="true"></span>' : ''}<span class="set-pill">${fmtV(s.valor, ej.tipo)}${ej.tipo === 'complejo' && s.segundos ? `<small>×${num(s.segundos, 0)}s</small>` : ''}${s.peso_extra ? `<small> +${num(s.peso_extra)}kg</small>` : ''}</span>`).join('') : '';
     return `<section class="card"><div class="flex items-start justify-between gap-2 mb-2">
         <h3 class="font-bold text-lg leading-tight">${esc(ej.nombre)}</h3><span class="flex flex-wrap justify-end gap-1.5">${nT > 1 ? chip(`${nT} tandas`) : ''}${obj ? chip(obj.nombre) : ''}</span></div>
       <div class="flex flex-wrap gap-1.5 mb-3">${sets}</div>${cmp}</section>`;
   }).join('');
 
+  const multis = gruposDe(ent).map((ids) => `<p class="text-sm"><span class="multi-tag mr-2">Multiserie</span>${esc(ids.map((id) => ejById(id)?.nombre).filter(Boolean).join(' + '))}</p>`).join('');
   const dia = fechaLarga(ent.fecha).split(' ');
   return hdr('Historial', dia.slice(1).join(' '), `<span class="inline-block first-letter:uppercase">${dia[0]}</span> · ${resumenTxt(ent)}`, volver) +
-    bloqueCheckin(ent) +
+    bloqueCheckin(ent) + (multis ? `<div class="note space-y-1.5">${multis}</div>` : '') +
     `<div class="space-y-3">${bloques}</div>
      <div class="grid grid-cols-2 gap-2 mt-4">
        <button class="btn-ghost" data-action="hist-editar" data-fecha="${ent.fecha}">Editar</button>
@@ -1518,7 +1714,50 @@ const acciones = {
     const e0 = entDe(ui.fecha);
     if (e0 && veces(e0, el.dataset.id)) { toast('Ya está en ese entreno (para repetirlo, usa “Añadir ejercicio” en Entrenar)'); return; }
     await addEjAlEntreno(el.dataset.id); render(); toast(`Añadido al entreno de ${ui.fecha === hoy() ? 'hoy' : fechaCorta(ui.fecha)}`); },
+  'pick-modo-multi': () => sheetPicker('multi'),
+  'pick-modo-uno': () => sheetPicker('uno'),
+  'multi-crear': async () => {
+    const ids = ui.pick.sel.slice(); if (ids.length < 2) return;
+    await crearMultiserie(ids);
+    cerrarSheet(); render();
+    const ent = entDe(ui.fecha);
+    document.querySelector(`.multi[data-grupo="${grupoEn(ent, ent.ejercicios.length - 1)}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  },
+  'multi-add': (el) => sheetPicker('enlazar', +el.closest('.multi').dataset.fin),
+  'multi-con': (el) => { const ent = entDe(ui.fecha); sheetPicker('enlazar', idxDe(ent, el.dataset.id, +el.dataset.b || 0)); },
+  'multi-ronda': async (el) => {
+    const ent = entDe(ui.fecha); const box = el.closest('.multi');
+    const ini = +box.dataset.ini, fin = +box.dataset.fin;
+    for (let i = ini; i <= fin; i++) {
+      const id = ent.ejercicios[i]; const b = ent.ejercicios.slice(0, i).filter((x) => x === id).length;
+      ui.plegados?.delete(clavePleg(id, b));
+      await addSerie(id, b);
+    }
+    render();
+    document.querySelector(`.multi[data-grupo="${box.dataset.grupo}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    toast('Ronda añadida: una serie más en cada ejercicio');
+  },
+  'multi-sacar': async (el) => {
+    cerrarSheet();
+    const ent = entDe(ui.fecha); const i = idxDe(ent, el.dataset.id, +el.dataset.b || 0);
+    if (i < 0 || !ent.multi) return;
+    ent.multi[i] = null; normalizarMulti(ent);
+    await DB.put('entrenamientos', ent); render();
+  },
   'pick-ej': async (el) => {
+    if (ui.pick.modo === 'multi') {
+      const sel = ui.pick.sel, k = sel.indexOf(el.dataset.id);
+      if (k >= 0) sel.splice(k, 1); else sel.push(el.dataset.id);
+      $('#picker-list').innerHTML = pickerItems($('[data-field=buscar]')?.value || '');
+      $('#picker-foot').innerHTML = pickerPie();
+      return;
+    }
+    if (ui.pick.modo === 'enlazar') {
+      const b = await enlazarTras(ui.pick.tras, el.dataset.id);
+      cerrarSheet(); render();
+      document.querySelector(`[data-ej="${el.dataset.id}"][data-b="${b}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      return;
+    }
     const b = await addEjAlEntreno(el.dataset.id);
     cerrarSheet(); render();
     if (b > 0) toast(`Añadido otra vez (tanda ${b + 1})`);
@@ -1584,6 +1823,16 @@ const acciones = {
       s.hecha = true;
     }
     queue('series', s); pintarFila(row, s); refreshResumen();
+    if (serieHecha(s)) alHacerSerie(s);
+    else if (ui.desc.oferta === s.id) { ui.desc.oferta = null; pintarDescanso(); }
+  },
+  'desc-iniciar': () => iniciarDescanso(),
+  'desc-parar': () => pararDescanso(),
+  'desc-cancelar': () => { pararDescanso({ guardar: false }); toast('Descanso descartado'); },
+  'desc-cerrar': () => { ui.desc.oferta = null; pintarDescanso(); },
+  'desc-quitar': (el) => {
+    const s = state.series.find((x) => x.id === el.closest('[data-desc]').dataset.desc); if (!s) return;
+    delete s.descanso; queue('series', s); pintarLineaDescanso(s);
   },
   deshacer: () => deshacer(),
   sens: (el) => {
@@ -1628,6 +1877,9 @@ const acciones = {
   'menu-ej': (el) => {
     const card = el.closest('[data-ej]'); const ejId = card.dataset.ej; const b = +card.dataset.b || 0;
     abrirSheet(`<h2 class="text-xl font-bold mb-3">${esc(ejById(ejId).nombre)}${b > 0 ? ` <span class="text-mute text-base font-semibold">· tanda ${b + 1}</span>` : ''}</h2><div class="grid gap-2">
+      ${grupoEn(entDe(ui.fecha), idxDe(entDe(ui.fecha), ejId, b))
+        ? `<button class="btn-ghost" data-action="multi-sacar" data-id="${ejId}" data-b="${b}">Sacar de la multiserie</button>`
+        : `<button class="btn-ghost" data-action="multi-con" data-id="${ejId}" data-b="${b}">Hacer multiserie con otro ejercicio</button>`}
       <button class="btn-ghost" data-action="repetir-ej" data-id="${ejId}">Añadir otra tanda de este ejercicio</button>
       <button class="btn-ghost" data-action="editar-ej" data-id="${ejId}">Editar ejercicio</button>
       <button class="btn-danger" data-action="quitar-ej" data-id="${ejId}" data-b="${b}">${b > 0 || veces(entDe(ui.fecha), ejId) > 1 ? 'Quitar esta tanda del entreno' : 'Quitar de este entreno'}</button>
@@ -1735,8 +1987,10 @@ document.addEventListener('input', (e) => {
     const row = el.closest('[data-serie]'); const s = row && state.series.find((x) => x.id === row.dataset.serie); if (!s) return;
     if (ui.crono && ui.crono.id === s.id) pararCrono();
     const v = parseNum(el.value);
+    const antes = serieHecha(s);
     if (f === 'valor') { s.valor = v; if (v > 0) s.hecha = true; } else if (f === 'seg') s.segundos = v; else s.peso_extra = v;   // teclear reps/segundos = serie hecha
     queue('series', s); pintarFila(row, s); refreshResumen();
+    if (!antes && serieHecha(s)) alHacerSerie(s);
   } else if (f === 'energia') {
     const ent = entDe(ui.fecha); if (!ent) return;
     ent.energia = +el.value; queue('entrenamientos', ent);
@@ -1919,6 +2173,8 @@ async function init() {
     if (!('indexedDB' in window)) throw new Error('Este navegador no soporta IndexedDB.');
     // Se abre la cuenta de la última sesión para no enseñar otros datos mientras Firebase confirma quién eres.
     await cargarCuenta(nubeConfigurada ? (lsGet('ct-uid') || null) : null);
+    const d = descGuardado();   // un descanso en marcha sigue al volver a abrir la app
+    if (d && d.serie && state.series.some((s) => s.id === d.serie)) { ui.desc.run = d; ui.desc.oferta = d.serie; arrancarRelojDescanso(); }
   } catch (e) {
     viewEl.innerHTML = `<div class="note mt-10"><p class="font-semibold">No se pudo abrir el almacenamiento local</p>
       <p class="text-sm text-mute mt-1">${esc(e.message || e)}. Si usas navegación privada, ábrela en una pestaña normal.</p></div>`;
