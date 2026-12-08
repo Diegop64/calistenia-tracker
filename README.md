@@ -247,9 +247,10 @@ El código está en `js/resumen.js` (función pura `generarResumen`).
 - Desde el menú ⋯ de un ejercicio: «Hacer multiserie con otro ejercicio» o «Sacar de la multiserie».
 - Datos: `entrenamientos.multi` (opcional) va en paralelo a `ejercicios`; las posiciones seguidas con el mismo id de grupo forman la multiserie (`null` = suelto). Sin multiseries el campo no existe, así que los entrenos anteriores no cambian. Cada ejercicio sigue guardando sus series como siempre, por lo que el progreso, los récords y las zonas no cambian.
 
-**Descanso** (opcional): al apuntar una serie aparece **⏱ Iniciar descanso** encima de «＋ Añadir ejercicio».
-- Al pulsar **Parar**, el tiempo se guarda en esa serie (`series.descanso`, en segundos) y se ve debajo de ella. Con × se descarta.
+**Series y descanso** (v20): ya no hay ✓ por serie. Una serie cuenta como hecha al apuntar sus reps (o segundos), y «Listo ✓» cierra el ejercicio. En la columna donde estaba el ✓ cada serie tiene un botón **⏱** (columna «Desc.»).
+- Al pulsarlo empieza el descanso tras esa serie y cuenta dentro del propio botón; al volver a pulsarlo se guarda en esa serie (`series.descanso`, en segundos) y el botón muestra el tiempo.
+- Tocando un tiempo guardado se abre el editor (minutos y segundos) con «Guardar» y «Quitar».
+- En una serie aún sin apuntar, el ⏱ está atenuado y avisa en vez de contar.
 - Si no lo inicias, no se registra nada. Si te olvidas de pararlo, se para solo al empezar la siguiente serie con el cronómetro (exacto) o al apuntarla (incluye lo que tardaste en hacerla).
-- Sigue contando aunque cierres o recargues la app, y mantiene la pantalla encendida mientras cuenta.
-- Menos de 3 s se descarta (toque accidental). Un descanso se puede quitar con la × de su línea.
+- Sigue contando aunque cierres o recargues la app, y mantiene la pantalla encendida mientras cuenta. Con la tarjeta plegada, el tiempo sigue visible en su resumen. Menos de 3 s se descarta.
 - La tarjeta plegada, el historial y el «Resumen para IA» muestran el descanso medio de cada ejercicio; el resumen indica también las multiseries.

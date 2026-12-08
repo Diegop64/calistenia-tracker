@@ -37,7 +37,6 @@
     padding: calc(env(safe-area-inset-top) + 14px) 16px calc(var(--nav-h) + env(safe-area-inset-bottom) + 24px);
   }
   .view.has-fab { padding-bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + 96px); }
-  .view.has-fab.has-desc { padding-bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + 160px); }
 
   .bottom-nav {
     @apply fixed inset-x-0 bottom-0 z-30 mx-auto grid grid-cols-4 border-t border-line;
@@ -91,9 +90,13 @@
   .range { width: 100%; height: 44px; accent-color: var(--accent); background: transparent; }
   .range.unset { opacity: .45; }
   .set-row.cx { grid-template-columns: 1.5rem minmax(0, 1fr) 3.25rem 3.5rem 2.75rem 2.25rem; gap: .375rem; }
-  .check-btn { @apply grid h-12 w-11 place-items-center rounded-xl bg-raise text-mute transition active:scale-95; }
-  .check-btn .ico { width: 22px; height: 22px; stroke-width: 2.4; }
-  .check-btn[aria-pressed="true"] { @apply bg-accent text-accent-ink; }
+  /* Botón de descanso de cada serie */
+  .desc-btn { @apply grid h-12 w-11 place-items-center rounded-xl bg-raise text-[12px] font-bold tabular-nums text-ink transition active:scale-95; }
+  .desc-btn .ico { width: 20px; height: 20px; }
+  .desc-btn.off { @apply text-mute opacity-50; }
+  .desc-btn.set { @apply border border-line bg-transparent text-mute; }
+  .desc-btn.run { @apply bg-accent text-accent-ink shadow-glow; }
+  .desc-btn.run .desc-t { @apply text-[13px]; }
   .del-btn { @apply grid h-11 w-9 place-items-center rounded-lg text-mute active:bg-line; }
   .del-btn .ico { width: 16px; height: 16px; }
   .set-row.done .inp { border-color: rgba(198, 255, 61, .6); }
@@ -148,12 +151,6 @@
   .pick-n.on { @apply border-accent bg-accent text-accent-ink; }
   .sheet-picker .picker-foot { flex: none; padding-top: .75rem; }
   /* Descanso entre series */
-  .desc-line { @apply -mt-1 flex items-center justify-between gap-2 rounded-lg bg-raise/60 py-0.5 pl-3 pr-1 text-xs font-semibold text-mute; }
-  .desc-x { @apply grid h-7 w-7 place-items-center rounded-md text-mute active:bg-line; }
-  .desc-x svg { width: 14px; height: 14px; }
-  .desc-run { @apply mb-2 flex h-14 items-center gap-3 rounded-2xl border border-accent/60 bg-card px-4 shadow-glow; }
-  .desc-ofr { @apply mb-2 flex gap-2; }
-  .desc-ofr .btn-ghost { @apply border border-line bg-card; }
   .card-c { padding: 0; }
   .card-c:not(:has(.card-c-btn)) { display: flex; align-items: center; gap: .75rem; padding: .8rem 1rem; }
   .card-c-btn { display: flex; width: 100%; align-items: center; gap: .75rem; padding: .8rem 1rem; text-align: left; border-radius: inherit; }
@@ -214,9 +211,7 @@
   .app-shell { padding-left: var(--sidebar-w); }
   .view { max-width: 1200px; margin: 0 auto; padding: 32px 40px 48px; }
   .view.has-fab { padding-bottom: 48px; }
-  .fab { bottom: 20px; max-width: 480px; }   /* en PC solo queda la barra de descanso */
-  .fab > [data-action="picker"] { display: none; }
-  .fab:not(:has(#desc-bar > *)) { display: none; }
+  .fab { display: none; }
   .mob-only { display: none !important; }
   .pc-only { display: inline-flex; align-items: center; justify-content: center; }
 

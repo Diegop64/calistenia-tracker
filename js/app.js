@@ -23,7 +23,7 @@ const ui = {
   updateSW: null,
   crono: null,
   wakeLock: null,
-  desc: { run: null, oferta: null, timer: null, wake: null },   // descanso entre series
+  desc: { run: null, timer: null, wake: null },   // descanso entre series
   pick: { modo: 'uno', sel: [], tras: null },                   // selector: uno · multi (nueva multiserie) · enlazar
   undo: null,
   ia: { dias: 28, instr: true },
@@ -378,7 +378,6 @@ async function cambiarCuenta(uid) {
   if (uid === cuentaActual) return;
   if (ui.crono) pararCrono();
   if (ui.desc.run) pararDescanso({ guardar: false });
-  ui.desc.oferta = null;
   await flush();                       // lo pendiente de escribir va a la cuenta anterior
   await cargarCuenta(uid);
   lsSet('ct-uid', uid || '');
@@ -551,7 +550,6 @@ function render({ top = false } = {}) {
   const lista = document.querySelector('.pc-scroll'); if (lista && !top) lista.scrollTop = yLista;
   pintarNavNube();
   if (ui.view === 'train') aplicarCrono();
-  pintarDescanso();
 }
 
 /* ============================================================
@@ -713,7 +711,7 @@ function cardEjercicio(ent, ejId, idx = ent.ejercicios.indexOf(ejId)) {
     const rec = hechas.some(esRecord);
     const txt = hechas.length ? hechas.map((s) => fmtSerie(s, ej.tipo)).join(' · ') : 'Sin series hechas';
     const cuerpo = `<span class="min-w-0 flex-1"><span class="block font-bold leading-tight truncate">${rec ? '<span class="text-accent">★</span> ' : ''}${esc(ej.nombre)}<span class="text-sm font-semibold text-mute">${esc(tandaTxt)}</span></span>
-      <span class="block text-sm text-mute truncate">${esc(txt)}${descMedio(sets) ? ` · descanso ~${descMedio(sets)}` : ''}${!concl && pend ? ` · ${pend} sin hacer` : ''}</span></span>`;
+      <span class="block text-sm text-mute truncate">${esc(txt)}${descMedio(sets) ? ` · descanso ~${descMedio(sets)}` : ''}${ui.desc.run && sets.some((x) => x.id === ui.desc.run.serie) ? ' · ⏱ <b class="desc-t text-accent">' + mmss(segDesc()) + '</b>' : ''}${!concl && pend ? ` · ${pend} sin hacer` : ''}</span></span>`;
     return concl
       ? `<section class="card card-c" data-ej="${ej.id}" data-b="${b}">${cuerpo}</section>`
       : `<section class="card card-c" data-ej="${ej.id}" data-b="${b}"><button class="card-c-btn" data-action="abrir-ej" aria-expanded="false" aria-label="Editar ${esc(ej.nombre)}">${cuerpo}<span class="text-sm font-semibold text-accent shrink-0">Editar</span></button></section>`;
@@ -738,9 +736,9 @@ function cardEjercicio(ent, ejId, idx = ent.ejercicios.indexOf(ejId)) {
              aria-label="Serie ${i + 1}: segundos de aguante por repetición" placeholder="${p && p.segundos ? num(p.segundos, 0) : '0'}" value="${s.segundos ?? ''}">` : ''}
       <input class="inp" data-field="peso" inputmode="decimal" enterkeyhint="done" autocomplete="off"
              aria-label="Serie ${i + 1}: ${asist ? 'asistencia de la banda' : 'lastre'} en kg" placeholder="${p && p.peso_extra ? num(p.peso_extra) : '0'}" value="${s.peso_extra ?? ''}">
-      <button class="check-btn" data-action="check-serie" aria-pressed="${ok}" aria-label="${ok ? 'Desmarcar' : 'Marcar como hecha la'} serie ${i + 1}">${I.check}</button>
+      ${descBtn(s, i + 1)}
       <button class="del-btn" data-action="del-serie" aria-label="Eliminar serie ${i + 1}">${I.x}</button>
-    </div>${lineaDescanso(s)}`;
+    </div>`;
   }).join('');
 
   return `<section class="card" data-ej="${ej.id}" data-b="${b}">
@@ -753,7 +751,7 @@ function cardEjercicio(ent, ejId, idx = ent.ejercicios.indexOf(ejId)) {
     </div>
     <p class="text-sm text-mute mt-2 mb-3">${prevTxt}</p>
     <div class="set-row ${esC ? 'cx' : ''} text-[11px] font-semibold tracking-wider text-mute uppercase mb-1">
-      <span class="text-center">Nº</span><span class="text-center">${esT ? 'Segundos' : 'Reps'}</span>${esC ? '<span class="text-center">Seg</span>' : ''}<span class="text-center">${asist ? 'Banda' : '+ Kg'}</span><span class="text-center">✓</span><span></span>
+      <span class="text-center">Nº</span><span class="text-center">${esT ? 'Segundos' : 'Reps'}</span>${esC ? '<span class="text-center">Seg</span>' : ''}<span class="text-center">${asist ? 'Banda' : '+ Kg'}</span><span class="text-center">Desc.</span><span></span>
     </div>
     <div class="space-y-2">${filas}</div>
     <div class="grid grid-cols-2 gap-2 mt-3">
@@ -784,40 +782,44 @@ function pintarFila(row, s) {
   row.classList.toggle('pr', pr);
   const n = row.querySelector('.set-n');
   if (n) { n.textContent = pr ? '★' : n.dataset.n; n.title = pr ? 'Récord' : ''; }
-  const cb = row.querySelector('.check-btn');
-  if (cb) {
-    cb.setAttribute('aria-pressed', String(ok));
-    const n = row.querySelector('.set-n')?.dataset.n || '';
-    cb.setAttribute('aria-label', `${ok ? 'Desmarcar' : 'Marcar como hecha la'} serie ${n}`);
-  }
+  row.querySelector('.desc-btn')?.classList.toggle('off', !ok);
 }
 
 /* ---------- Descanso entre series (opcional) ----------
- * Al marcar una serie aparece «⏱ Iniciar descanso». Si lo inicias, al pararlo se guarda en ESA serie (series.descanso, en
- * segundos). Si no lo inicias, no se registra nada. Si te olvidas de pararlo, se para solo al empezar la siguiente serie
- * con el cronómetro o al apuntarla. Sigue corriendo aunque cierres la app (se guarda la hora de inicio).
+ * Cada serie tiene a la derecha un botón ⏱ (donde antes estaba el ✓: la serie cuenta como hecha al apuntar las reps).
+ * Al pulsarlo cuenta ahí mismo; al volver a pulsarlo se guarda en ESA serie (series.descanso, en segundos). Tocando el
+ * tiempo guardado se edita o se quita.
+ * Si no lo inicias, no se registra nada. Si te olvidas de pararlo, se para solo al empezar la siguiente serie (con el
+ * cronómetro o al apuntarla). Sigue contando aunque cierres la app (se guarda la hora de inicio).
  */
 function descMedio(sets) {
   const d = sets.map((s) => s.descanso).filter((v) => v > 0);
   return d.length ? mmss(Math.round(d.reduce((a, b) => a + b, 0) / d.length)) : '';
 }
-const lineaDescanso = (s) => (s.descanso > 0
-  ? `<div class="desc-line" data-desc="${s.id}"><span>⏱ Descanso ${mmss(s.descanso)}</span><button type="button" data-action="desc-quitar" class="desc-x" aria-label="Quitar este descanso">${I.x}</button></div>` : '');
-function pintarLineaDescanso(s) {
-  const row = document.querySelector(`[data-serie="${s.id}"]`); if (!row) return;
-  const sig = row.nextElementSibling;
-  if (sig && sig.classList.contains('desc-line')) sig.remove();
-  if (s.descanso > 0) row.insertAdjacentHTML('afterend', lineaDescanso(s));
+const segDesc = () => (ui.desc.run ? Math.floor((Date.now() - ui.desc.run.t0) / 1000) : 0);
+/** Botón de descanso de una serie (en la columna donde antes estaba el ✓): ⏱ · contando · tiempo guardado. */
+function descBtn(s, n) {
+  if (ui.desc.run && ui.desc.run.serie === s.id)
+    return `<button type="button" class="desc-btn run" data-action="desc-serie" aria-label="Parar el descanso de la serie ${n}"><b class="desc-t">${mmss(segDesc())}</b></button>`;
+  if (s.descanso > 0)
+    return `<button type="button" class="desc-btn set" data-action="desc-serie" aria-label="Descanso tras la serie ${n}: ${mmss(s.descanso)}. Editar">${mmss(s.descanso)}</button>`;
+  return `<button type="button" class="desc-btn ${serieHecha(s) ? '' : 'off'}" data-action="desc-serie" aria-label="Iniciar descanso tras la serie ${n}">${I.timer}</button>`;
+}
+/** Repinta los botones de descanso visibles (sin tocar los campos, así no se pierde el foco). */
+function pintarDescansos() {
+  document.querySelectorAll('[data-serie]').forEach((row) => {
+    const s = state.series.find((x) => x.id === row.dataset.serie); const old = row.querySelector('.desc-btn');
+    if (s && old) old.outerHTML = descBtn(s, row.querySelector('.set-n')?.dataset.n || '');
+  });
 }
 function descGuardado() { try { return JSON.parse(lsGet('ct-desc') || 'null'); } catch { return null; } }
-/** Se llama cuando una serie pasa a estar hecha. */
+/** Se llama cuando una serie pasa a estar hecha: si había un descanso de otra serie en marcha, termina ahí. */
 function alHacerSerie(s) {
   if (ui.desc.run && ui.desc.run.serie !== s.id) pararDescanso({ auto: true });
-  ui.desc.oferta = s.id;
-  pintarDescanso();
+  pintarDescansos();
 }
-async function iniciarDescanso() {
-  const id = ui.desc.oferta; if (!id) return;
+async function iniciarDescanso(id) {
+  if (ui.desc.run) pararDescanso({ auto: true });
   ui.desc.run = { serie: id, t0: Date.now() };
   lsSet('ct-desc', JSON.stringify(ui.desc.run));
   arrancarRelojDescanso();
@@ -825,42 +827,37 @@ async function iniciarDescanso() {
 }
 function arrancarRelojDescanso() {
   clearInterval(ui.desc.timer);
-  ui.desc.timer = setInterval(() => { const t = $('#desc-t'); if (t && ui.desc.run) t.textContent = mmss(Math.floor((Date.now() - ui.desc.run.t0) / 1000)); }, 500);
-  pintarDescanso();
+  ui.desc.timer = setInterval(() => { if (ui.desc.run) document.querySelectorAll('.desc-t').forEach((t) => { t.textContent = mmss(segDesc()); }); }, 500);
+  pintarDescansos();
 }
 function pararDescanso({ auto = false, guardar = true } = {}) {
   const r = ui.desc.run; if (!r) return;
-  clearInterval(ui.desc.timer); ui.desc.run = null; ui.desc.oferta = null;
+  clearInterval(ui.desc.timer); ui.desc.run = null;
   lsSet('ct-desc', '');
   try { ui.desc.wake?.release(); } catch { /* noop */ }
   ui.desc.wake = null;
   const secs = Math.round((Date.now() - r.t0) / 1000);
   const s = state.series.find((x) => x.id === r.serie);
   if (guardar && s && secs >= 3) {
-    s.descanso = secs; queue('series', s); pintarLineaDescanso(s);
+    s.descanso = secs; queue('series', s);
     toast(auto ? `Descanso guardado: ${mmss(secs)} (se paró al empezar la serie)` : `Descanso guardado: ${mmss(secs)}`);
   } else if (guardar && s) toast('Descanso descartado (menos de 3 s)');
-  pintarDescanso();
+  pintarDescansos();
 }
-/** Barra de descanso encima de «＋ Añadir ejercicio» (al alcance del pulgar). */
-function pintarDescanso() {
-  const bar = $('#desc-bar'); if (!bar) return;
-  const ent = entDe(ui.fecha);
-  const visible = ui.view === 'train' && ent && !ent.concluido;
-  const { run, oferta } = ui.desc;
-  const ofertaHoy = oferta && state.series.some((s) => s.id === oferta && s.entrenamiento_id === ent?.id);
-  let html = '';
-  if (visible && run) {
-    html = `<div class="desc-run" role="timer" aria-live="off"><span class="text-sm font-semibold text-mute">⏱ Descanso</span>
-      <b id="desc-t" class="text-2xl tabular-nums flex-1">${mmss(Math.floor((Date.now() - run.t0) / 1000))}</b>
-      <button data-action="desc-parar" class="btn-mini !bg-accent !text-accent-ink !h-10 !px-4">Parar</button>
-      <button data-action="desc-cancelar" class="icon-btn !h-10" aria-label="Descartar descanso">${I.x}</button></div>`;
-  } else if (visible && ofertaHoy) {
-    html = `<div class="desc-ofr"><button data-action="desc-iniciar" class="btn-ghost flex-1 !h-11">⏱ Iniciar descanso</button>
-      <button data-action="desc-cerrar" class="icon-btn" aria-label="Ocultar">${I.x}</button></div>`;
-  }
-  bar.innerHTML = html;
-  viewEl.classList.toggle('has-desc', !!html);
+function sheetDescanso(s) {
+  const d = s.descanso || 0;
+  abrirSheet(`<h2 class="text-xl font-bold">Descanso</h2>
+    <p class="text-sm text-mute mb-4">Tras la serie ${s.set_numero} de ${esc(ejById(s.ejercicio_id)?.nombre || '')}</p>
+    <div class="flex items-end gap-2 mb-4">
+      <label class="flex-1"><span class="block text-xs font-semibold text-mute mb-1">Minutos</span>
+        <input id="desc-min" class="inp" inputmode="numeric" pattern="[0-9]*" autocomplete="off" value="${Math.floor(d / 60)}"></label>
+      <span class="pb-3 text-xl font-bold">:</span>
+      <label class="flex-1"><span class="block text-xs font-semibold text-mute mb-1">Segundos</span>
+        <input id="desc-seg" class="inp" inputmode="numeric" pattern="[0-9]*" autocomplete="off" value="${d % 60}"></label>
+    </div>
+    <div class="grid grid-cols-2 gap-2">
+      <button class="btn-danger" data-action="desc-borrar" data-id="${s.id}">Quitar</button>
+      <button class="btn-primary" data-action="desc-guardar" data-id="${s.id}">Guardar</button></div>`);
 }
 
 /* ---------- Cronómetro para isométricos ---------- */
@@ -1665,7 +1662,7 @@ function importar() {
    Service worker / actualizaciones
    ============================================================ */
 // Debe coincidir con VERSION de sw.js (se muestra en Ajustes para saber qué versión tienes).
-const APP_VERSION = 'v18';
+const APP_VERSION = 'v20';
 /** Se puede recargar sin molestar: sin cronómetro ni descanso en marcha, sin hoja abierta y sin estar escribiendo. */
 function puedeActualizarYa() {
   const a = document.activeElement;
@@ -1809,6 +1806,7 @@ const acciones = {
     const ent = entDe(ui.fecha); if (!ent) return;
     if (!state.series.some((s) => s.entrenamiento_id === ent.id && serieHecha(s))) { toast('Marca alguna serie como hecha antes de concluir'); return; }
     if (ui.crono) pararCrono();
+    if (ui.desc.run) pararDescanso();
     flush();
     ent.concluido = true;
     await DB.put('entrenamientos', ent);
@@ -1827,35 +1825,23 @@ const acciones = {
     const id = el.closest('[data-serie]').dataset.serie;
     await conDeshacer('Serie eliminada', () => delSerie(id)); render();
   },
-  'check-serie': (el) => {
+  'desc-serie': (el) => {
     const row = el.closest('[data-serie]');
     const s = state.series.find((x) => x.id === row.dataset.serie); if (!s) return;
-    if (ui.crono && ui.crono.id === s.id) { pararCrono(); return; }
-    if (serieHecha(s)) s.hecha = false;
-    else {
-      if (!(s.valor > 0)) {
-        // Un toque = repetir la marca de la última vez en esa misma serie
-        const ent = entDe(ui.fecha);
-        const idx = seriesDe(ent.id, s.ejercicio_id, tandaDe(s)).findIndex((x) => x.id === s.id);
-        const p = marcaRef(ent.id, s.ejercicio_id, idx, tandaDe(s));
-        if (!p) { toast('Introduce primero las reps o los segundos'); row.querySelector('[data-field="valor"]').focus(); return; }
-        s.valor = p.valor; row.querySelector('[data-field="valor"]').value = s.valor;
-        if (s.peso_extra == null && p.peso_extra) { s.peso_extra = p.peso_extra; row.querySelector('[data-field="peso"]').value = s.peso_extra; }
-        if (s.segundos == null && p.segundos) { s.segundos = p.segundos; const sg = row.querySelector('[data-field="seg"]'); if (sg) sg.value = s.segundos; }
-      }
-      s.hecha = true;
-    }
-    queue('series', s); pintarFila(row, s); refreshResumen();
-    if (serieHecha(s)) alHacerSerie(s);
-    else if (ui.desc.oferta === s.id) { ui.desc.oferta = null; pintarDescanso(); }
+    if (ui.desc.run && ui.desc.run.serie === s.id) { pararDescanso(); return; }   // contando → parar y guardar
+    if (s.descanso > 0) { sheetDescanso(s); return; }                              // guardado → editar o quitar
+    if (!serieHecha(s)) { toast('Apunta primero las reps de esta serie'); row.querySelector('[data-field="valor"]').focus(); return; }
+    iniciarDescanso(s.id);
   },
-  'desc-iniciar': () => iniciarDescanso(),
-  'desc-parar': () => pararDescanso(),
-  'desc-cancelar': () => { pararDescanso({ guardar: false }); toast('Descanso descartado'); },
-  'desc-cerrar': () => { ui.desc.oferta = null; pintarDescanso(); },
-  'desc-quitar': (el) => {
-    const s = state.series.find((x) => x.id === el.closest('[data-desc]').dataset.desc); if (!s) return;
-    delete s.descanso; queue('series', s); pintarLineaDescanso(s);
+  'desc-guardar': (el) => {
+    const s = state.series.find((x) => x.id === el.dataset.id); if (!s) return;
+    const secs = (parseNum($('#desc-min').value) || 0) * 60 + (parseNum($('#desc-seg').value) || 0);
+    if (secs > 0) s.descanso = Math.round(secs); else delete s.descanso;
+    queue('series', s); cerrarSheet(); pintarDescansos();
+  },
+  'desc-borrar': (el) => {
+    const s = state.series.find((x) => x.id === el.dataset.id); if (!s) return;
+    delete s.descanso; queue('series', s); cerrarSheet(); pintarDescansos(); toast('Descanso quitado');
   },
   deshacer: () => deshacer(),
   sens: (el) => {
@@ -2019,7 +2005,7 @@ document.addEventListener('input', (e) => {
     const antes = serieHecha(s);
     if (f === 'valor') { s.valor = v; if (v > 0) s.hecha = true; } else if (f === 'seg') s.segundos = v; else s.peso_extra = v;   // teclear reps/segundos = serie hecha
     queue('series', s); pintarFila(row, s); refreshResumen();
-    if (!antes && serieHecha(s)) alHacerSerie(s);
+    if (!antes && serieHecha(s)) alHacerSerie(s); else if (antes !== serieHecha(s)) pintarDescansos();
   } else if (f === 'energia') {
     const ent = entDe(ui.fecha); if (!ent) return;
     ent.energia = +el.value; queue('entrenamientos', ent);
@@ -2051,7 +2037,7 @@ async function avanzarCampo(el) {
   const campos = [...row.querySelectorAll('input[data-field]')];          // reps → (seg) → peso
   const sigCampo = campos[campos.indexOf(el) + 1];
   if (sigCampo) { sigCampo.focus(); return; }
-  const sig = row.nextElementSibling;
+  let sig = row.nextElementSibling;
   if (sig && sig.matches('[data-serie]')) { sig.querySelector('[data-field="valor"]')?.focus(); return; }
   const card = row.closest('[data-ej]'); const ejId = card.dataset.ej; const b = +card.dataset.b || 0;
   await addSerie(ejId, b); render();
@@ -2203,7 +2189,7 @@ async function init() {
     // Se abre la cuenta de la última sesión para no enseñar otros datos mientras Firebase confirma quién eres.
     await cargarCuenta(nubeConfigurada ? (lsGet('ct-uid') || null) : null);
     const d = descGuardado();   // un descanso en marcha sigue al volver a abrir la app
-    if (d && d.serie && state.series.some((s) => s.id === d.serie)) { ui.desc.run = d; ui.desc.oferta = d.serie; arrancarRelojDescanso(); }
+    if (d && d.serie && state.series.some((s) => s.id === d.serie)) { ui.desc.run = d; arrancarRelojDescanso(); }
   } catch (e) {
     viewEl.innerHTML = `<div class="note mt-10"><p class="font-semibold">No se pudo abrir el almacenamiento local</p>
       <p class="text-sm text-mute mt-1">${esc(e.message || e)}. Si usas navegación privada, ábrela en una pestaña normal.</p></div>`;
